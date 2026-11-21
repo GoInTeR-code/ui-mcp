@@ -1,0 +1,4 @@
+mcp
+pyobjc-framework-ApplicationServices
+pyobjc-framework-AppKit
+pyobjc-framework-Quartz

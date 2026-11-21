@@ -1,0 +1,80 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# --- Virtual environments ---
+.venv/
+venv/
+ENV/
+env/
+.python-version
+
+# --- Tests, coverage, linters ---
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+
+# --- Node tooling (if client-side helpers are added later) ---
+node_modules/
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# --- Temporary UI snapshot / screen dump JSON files ---
+# core.py writes tree-<timestamp>-<sequence>.json into .state/ and removes
+# the previous one, but none of these files should ever be committed.
+.state/
+tree-*.json
+snapshot-*.json
+*-snapshot.json
+*-snapshot.*.json
+ui-dump*.json
+dump-*.json
+screen-*.json
+
+# --- Logs ---
+*.log
+logs/
+
+# --- Local environment and secrets ---
+.env
+.env.*
+!.env.example
+
+# --- Personal local MCP client configs ---
+opencode.json
+opencode.jsonc
+mcp.local.json
+*.local.jsonc
+.claude/settings.local.json
+
+# --- Editors and OS metadata ---
+.idea/
+.vscode/
+*.sw[op]
+.DS_Store
+Thumbs.db

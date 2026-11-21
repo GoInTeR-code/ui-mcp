@@ -1,0 +1,18 @@
+# Python dependency (installed into the venv)
+mcp
+
+# Imports provided by the operating system, NOT by pip.
+# Create the venv with --system-site-packages so they stay visible:
+#   python3 -m venv --system-site-packages .venv
+#   .venv/bin/pip install -r requirements-linux.txt
+#
+#   import pyatspi  ->  Debian/Ubuntu: python3-pyatspi   Arch: python-pyatspi   Fedora: pyatspi
+#   import gi       ->  Debian/Ubuntu: python3-gi        Arch: python-gobject   Fedora: python3-gobject
+#   binaries used:  xprop, wmctrl, gsettings, dbus-send (dbus-send is used by run-linux.sh)
+#
+# Debian / Ubuntu:
+#   sudo apt install python3-pyatspi python3-gi x11-utils wmctrl libglib2.0-bin dbus
+# Arch:
+#   sudo pacman -S at-spi2-core python-pyatspi python-gobject xorg-xprop wmctrl glib2 dbus
+# Fedora:
+#   sudo dnf install pyatspi at-spi2-core python3-gobject xprop wmctrl glib2 dbus
