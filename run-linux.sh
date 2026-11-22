@@ -1,19 +1,37 @@
 #!/bin/sh
-# Linux launcher: resolve the live AT-SPI bus address before starting MCP.
-# The bus is numbered per login session (bus_0, bus_1, ...), so ask D-Bus.
+# Linux launcher: resolve the LIVE AT-SPI bus address on every start.
+# The bus is numbered per login session (bus_0, bus_1, ...), and a long-running
+# MCP client may pass down an AT_SPI_BUS_ADDRESS inherited from an old session.
+# Never trust the inherited value: ask D-Bus and verify the socket exists.
 : "${XDG_RUNTIME_DIR:=/run/user/$(id -u)}"; export XDG_RUNTIME_DIR
 : "${DBUS_SESSION_BUS_ADDRESS:=unix:path=$XDG_RUNTIME_DIR/bus}"; export DBUS_SESSION_BUS_ADDRESS
 : "${DISPLAY:=:0}"; export DISPLAY
 
-if [ -z "${AT_SPI_BUS_ADDRESS:-}" ]; then
-  AT_SPI_BUS_ADDRESS=$(dbus-send --session --print-reply \
-    --dest=org.a11y.Bus /org/a11y/bus org.a11y.Bus.GetAddress 2>/dev/null \
-    | sed -n 's/^[[:space:]]*string "\(.*\)"[[:space:]]*$/\1/p')
+AT_SPI_BUS_ADDRESS=""
+live=$(dbus-send --session --print-reply \
+  --dest=org.a11y.Bus /org/a11y/bus org.a11y.Bus.GetAddress 2>/dev/null \
+  | sed -n 's/^[[:space:]]*string "\(.*\)"[[:space:]]*$/\1/p')
+if [ -n "$live" ]; then
+  sock=${live#unix:path=}
+  sock=${sock%%,*}
+  if [ -S "$sock" ]; then
+    AT_SPI_BUS_ADDRESS=$live
+  fi
 fi
-if [ -z "${AT_SPI_BUS_ADDRESS:-}" ]; then
+
+# Fallback: newest live socket. Sockets left over from previous sessions can
+# still be present, so picking the first glob match is not enough.
+if [ -z "$AT_SPI_BUS_ADDRESS" ]; then
+  best=""
   for sock in "$XDG_RUNTIME_DIR"/at-spi/bus_*; do
-    [ -S "$sock" ] && AT_SPI_BUS_ADDRESS="unix:path=$sock" && break
+    [ -S "$sock" ] || continue
+    if [ -z "$best" ] || [ "$sock" -nt "$best" ]; then
+      best=$sock
+    fi
   done
+  if [ -n "$best" ]; then
+    AT_SPI_BUS_ADDRESS="unix:path=$best"
+  fi
 fi
 export AT_SPI_BUS_ADDRESS
 

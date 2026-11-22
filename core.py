@@ -28,7 +28,7 @@ from backends import get_backend
 from models import Element, WindowInfo
 
 SERVER_NAME = "screen"
-SERVER_VERSION = "2.0.0"
+SERVER_VERSION = "2.0.1"
 
 DEFAULT_DEPTH = 12
 DEFAULT_MAX_NODES = 2000
@@ -986,6 +986,16 @@ def _main(argv: list[str]) -> int:
         payload = tool_diagnostics()
         _print_json(payload)
         return 0 if payload.get("ok") else 1
+
+    # Нативная Accessibility API (особенно libatspi) инициализируется лениво и
+    # не потокобезопасна. Инструменты выполняют чтения в рабочих потоках через
+    # _with_timeout(), поэтому первый вызов делаем заранее в главном потоке —
+    # иначе параллельные atspi_init() роняют весь MCP-процесс.
+    try:
+        backend().ensure()
+    except Exception as exc:
+        print(f"[{SERVER_NAME}] backend warmup failed: {exc}", file=sys.stderr)
+
     mcp.run()
     return 0
 

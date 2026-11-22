@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 from typing import Any, Optional
 
@@ -27,6 +28,26 @@ else:
 
 WINDOW_ROLES = {"frame", "window", "dialog", "alert", "file chooser"}
 STATE_PREFIX = "ATSPI_STATE_"
+
+# libatspi инициализируется лениво при первом обращении к Registry и НЕ является
+# потокобезопасной. Параллельные первые вызовы (например, из потоков
+# core._with_timeout) гонятся внутри atspi_init() → atspi_get_a11y_bus(),
+# один из них получает g_log(G_LOG_LEVEL_ERROR) и весь MCP-процесс падает с
+# «AT-SPI: Couldn't connect to accessibility bus». Инициализируем ровно один раз.
+_ATSPI_INIT_LOCK = threading.Lock()
+_ATSPI_READY = False
+
+
+def _init_atspi() -> None:
+    """Выполнить единственную инициализацию libatspi под блокировкой."""
+    global _ATSPI_READY
+    if pyatspi is None or _ATSPI_READY:
+        return
+    with _ATSPI_INIT_LOCK:
+        if _ATSPI_READY:
+            return
+        pyatspi.Registry.getDesktop(0)  # первый вызов — atspi_init() внутри
+        _ATSPI_READY = True
 
 
 def _clean(text: Any, limit: int = 300) -> str:
@@ -200,8 +221,10 @@ class LinuxATSPIBackend(Backend):
             )
         if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
             raise RuntimeError("DISPLAY/WAYLAND_DISPLAY не задан — нужна графическая сессия")
+        _init_atspi()
 
     def diagnostics(self) -> dict[str, Any]:
+        _init_atspi()
         checks: dict[str, Any] = {
             "python": os.sys.version.split()[0],
             "DISPLAY": os.environ.get("DISPLAY"),
@@ -251,6 +274,7 @@ class LinuxATSPIBackend(Backend):
     def _apps() -> list[Any]:
         if pyatspi is None:
             return []
+        _init_atspi()
         desktop = pyatspi.Registry.getDesktop(0)
         return [desktop.getChildAtIndex(i) for i in range(desktop.childCount)]
 
@@ -369,6 +393,7 @@ class LinuxATSPIBackend(Backend):
         return f"at-spi action {names[chosen] or chosen!r}"
 
     def mouse_click(self, bbox: dict[str, int], button: str = "left", double: bool = False) -> str:
+        _init_atspi()
         if not bbox or bbox.get("width", 0) <= 0 or bbox.get("height", 0) <= 0:
             raise RuntimeError("У элемента нет видимого bbox — клик мышью невозможен")
         x = bbox["x"] + bbox["width"] // 2
@@ -420,6 +445,7 @@ class LinuxATSPIBackend(Backend):
         raise ValueError("Для action='select' нужен text (имя пункта)")
 
     def send_key(self, key: str) -> str:
+        _init_atspi()
         keycode: Optional[int] = None
         try:
             import gi
@@ -440,6 +466,7 @@ class LinuxATSPIBackend(Backend):
         return f"at-spi keysym {key}"
 
     def type_text(self, text: str) -> str:
+        _init_atspi()
         focused = None
         try:
             active = self.active_window()

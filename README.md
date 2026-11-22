@@ -20,6 +20,22 @@ supports local stdio servers.
 > verify dependencies, permissions and API availability before relying on any
 > UI action.
 
+## Changelog
+
+### v2.0.1 (2026-11-22)
+
+- **Fixed a Linux server crash on the first UI tool call.** `libatspi` initializes
+  lazily and is not thread-safe: parallel `_with_timeout()` workers could call
+  `atspi_init()` at the same time, and one of them aborted the whole process with
+  `dbind-ERROR: AT-SPI: Couldn't connect to accessibility bus` (exit 133).
+  AT-SPI is now initialized exactly once under a lock and warmed up on the main
+  thread before the stdio loop starts. Added
+  `tests/test_atspi_init.py` as a regression test.
+- **Hardened `run-linux.sh` bus discovery.** The launcher now always re-resolves
+  the live AT-SPI address from D-Bus instead of trusting an inherited (possibly
+  stale) one, validates the socket, and falls back to the newest live `bus_*`
+  socket after a desktop-session restart.
+
 ## Key features
 
 - **Auto-cleaning JSON UI snapshots.** Every tree read writes
