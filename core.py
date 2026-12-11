@@ -19,6 +19,7 @@ import os
 import queue
 import re
 import sys
+import tempfile
 import threading
 import time
 from datetime import datetime, timezone
@@ -31,7 +32,7 @@ from backends import get_backend
 from models import Element, WindowInfo
 
 SERVER_NAME = "screen"
-SERVER_VERSION = "2.1.0"
+SERVER_VERSION = "2.1.1"
 
 DEFAULT_DEPTH = 12
 DEFAULT_MAX_NODES = 2000
@@ -77,7 +78,9 @@ KEY_ALIASES = {
 STATE_DIR = Path(__file__).resolve().parent / ".state"
 # Optional stream mode: a separate capture service writes frames + stream.json.
 # The MCP server only reads that state; it never captures screenshots itself.
-STREAM_DIR = Path(os.environ.get("UI_STREAM_DIR", "/tmp/ui-mcp-stream"))
+STREAM_DIR = Path(
+    os.environ.get("UI_STREAM_DIR", os.path.join(tempfile.gettempdir(), "ui-mcp-stream"))
+)
 
 _BACKEND = None
 _BACKEND_LOCK = threading.RLock()

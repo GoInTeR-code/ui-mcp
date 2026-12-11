@@ -12,7 +12,8 @@ The service captures the screen through the XDG desktop portal and writes:
 | `$UI_STREAM_DIR/prev.jpg` | previous frame |
 | `$UI_STREAM_DIR/stream.json` | `seq`, `capture_ms`, `fps_avg`, `width`, `height`, `changed_ratio`, `changed_bbox`, `last_change`, `recent_changes`, `cursor` |
 
-`UI_STREAM_DIR` defaults to `/tmp/ui-mcp-stream`. The MCP tool
+`UI_STREAM_DIR` defaults to the platform temp directory plus `ui-mcp-stream`
+(on Linux that is `/tmp/ui-mcp-stream`). The MCP tool
 `stream_status()` reads only `stream.json` plus the frame path; it does not
 capture anything.
 

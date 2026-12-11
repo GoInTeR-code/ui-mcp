@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.1.1 — 2026-12-11
+
+- **Portable stream directory default.** `stream_status()` and
+  `stream/stream.py` now use the platform temp directory
+  (`tempfile.gettempdir()`) instead of a hard-coded `/tmp/ui-mcp-stream`.
+  On Linux that is still `/tmp/ui-mcp-stream`; on Windows and macOS the tool
+  no longer points at a non-existent `/tmp`. `UI_STREAM_DIR` overrides it.
+
 ## v2.1.0 — 2026-12-11
 
 Performance and focus-correctness release. Adds an optional stream mode.

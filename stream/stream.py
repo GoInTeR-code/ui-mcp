@@ -16,10 +16,10 @@ Usage:
     python stream/stream.py --once     # capture one frame and exit
 
 Environment:
-    UI_STREAM_DIR          output directory (default: /tmp/ui-mcp-stream)
+    UI_STREAM_DIR          output directory (default: <platform temp>/ui-mcp-stream)
     UI_STREAM_INTERVAL     seconds between frames (default: 0.2)
     UI_STREAM_CURSOR_FILE  optional cursor position file "X Y" (default:
-                           /tmp/ui-mcp-cursor.pos)
+                           <platform temp>/ui-mcp-cursor.pos)
 """
 from __future__ import annotations
 

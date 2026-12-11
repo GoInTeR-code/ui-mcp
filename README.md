@@ -24,6 +24,13 @@ supports local stdio servers.
 
 ## Changelog
 
+### v2.1.1 (2026-12-11)
+
+- Stream mode now uses the platform temp directory (`tempfile.gettempdir()`)
+  instead of a hard-coded `/tmp/ui-mcp-stream`. `UI_STREAM_DIR` still overrides
+  it. No behavior change on Linux; `stream_status()` is now correct on
+  Windows/macOS too.
+
 ### v2.1.0 (2026-12-11)
 
 - **Focus-aware active window on Wayland.** When `_NET_ACTIVE_WINDOW` is not
