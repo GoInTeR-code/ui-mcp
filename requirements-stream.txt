@@ -1,9 +1,16 @@
 # Optional dependencies for stream mode (frame capture).
-# PyGObject (`gi`) must come from the OS packages, not pip:
-#   Debian/Ubuntu: sudo apt install python3-gi python3-pil
-#   Arch:          sudo pacman -S python-gobject python-pillow
-#   Fedora:        sudo dnf install python3-gobject python3-pillow
 #
-# Also required: xdg-desktop-portal and a working portal backend for the
-# desktop (xdg-desktop-portal-kde, xdg-desktop-portal-gnome, ...).
+# Shared by all platforms: Pillow encodes JPEG, mss grabs the screen through
+# ctypes (Windows GDI, macOS CoreGraphics, Linux X11).
 pillow
+mss>=9
+#
+# Linux + Wayland additionally needs PyGObject and a portal; install them from
+# the OS package manager, not pip:
+#   Debian/Ubuntu: sudo apt install python3-gi python3-pil xdg-desktop-portal xdg-desktop-portal-gnome
+#   Arch:          sudo pacman -S python-gobject python-pillow xdg-desktop-portal
+#   Fedora:        sudo dnf install python3-gobject python3-pillow xdg-desktop-portal
+#
+# Windows: pip install -r requirements-stream.txt is enough.
+# macOS:   pip install -r requirements-stream.txt and grant Screen Recording
+#          permission to the terminal/agent (System Settings -> Privacy).

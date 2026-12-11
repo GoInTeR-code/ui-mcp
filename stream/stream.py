@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ui-stream: optional frame capture for agents that want visual verification.
 
-Captures the screen through the XDG desktop portal (Screenshot) and writes:
+Works on Linux (Wayland portal or X11), Windows and macOS. It writes:
 
     $UI_STREAM_DIR/frame.jpg    latest frame (JPEG, max width 960 px)
     $UI_STREAM_DIR/prev.jpg     previous frame
@@ -14,10 +14,13 @@ the visual channel strictly opt-in.
 Usage:
     python stream/stream.py            # run forever (interval 0.2 s)
     python stream/stream.py --once     # capture one frame and exit
+    python stream/stream.py --probe    # show the selected capture backend
 
 Environment:
     UI_STREAM_DIR          output directory (default: <platform temp>/ui-mcp-stream)
     UI_STREAM_INTERVAL     seconds between frames (default: 0.2)
+    UI_STREAM_MONITOR      monitor index for mss, 0 = all monitors (default: 0)
+    UI_STREAM_MAX_WIDTH    downscale width (default: 960)
     UI_STREAM_CURSOR_FILE  optional cursor position file "X Y" (default:
                            <platform temp>/ui-mcp-cursor.pos)
 """
@@ -28,13 +31,17 @@ import os
 import sys
 import tempfile
 import time
-import urllib.parse
 
-import gi
+try:
+    import capture
+except ImportError:  # embedded Python / zipapp: no script dir on sys.path
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import capture
 
-gi.require_version("Gio", "2.0")
-from gi.repository import Gio, GLib
-from PIL import Image, ImageChops
+TARGET_WIDTH = int(os.environ.get("UI_STREAM_MAX_WIDTH", "960")) or 960
+DIFF_SIZE = (96, 60)      # small grid for a cheap perceptual diff
+DIFF_THRESHOLD = 12       # mean brightness delta that marks a cell as changed
+CHANGED_RATIO_MIN = 0.002
 
 OUT_DIR = os.environ.get(
     "UI_STREAM_DIR", os.path.join(tempfile.gettempdir(), "ui-mcp-stream")
@@ -46,75 +53,23 @@ CURSOR_FILE = os.environ.get(
     "UI_STREAM_CURSOR_FILE", os.path.join(tempfile.gettempdir(), "ui-mcp-cursor.pos")
 )
 
-TARGET_WIDTH = 960
-DIFF_SIZE = (96, 60)      # small grid for a cheap perceptual diff
-DIFF_THRESHOLD = 12       # mean brightness delta that marks a cell as changed
-CHANGED_RATIO_MIN = 0.002
-
 _state = {"ok": False, "seq": 0, "frames": 0, "started": time.time(), "fps_avg": 0.0}
 _recent: list[dict] = []  # last noticeable changes: {ts, ratio, bbox}
 
 
-def _portal_screenshot(timeout: float = 5.0) -> str:
-    """Ask xdg-desktop-portal for a screenshot, return the local PNG path."""
-    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-    token = f"uistream{os.getpid()}_{int(time.time() * 1000) % 1000000}"
-    loop = GLib.MainLoop()
-    result: dict = {}
+def _resample():
+    from PIL import Image
 
-    def on_response(_conn, _sender, path, _iface, _name, params, *_user_data):
-        if token not in path:
-            return
-        code, data = params.unpack()
-        result["code"] = code
-        result["uri"] = data.get("uri")
-        loop.quit()
-
-    sub = bus.signal_subscribe(
-        "org.freedesktop.portal.Desktop",
-        "org.freedesktop.portal.Request",
-        "Response",
-        None,
-        None,
-        Gio.DBusSignalFlags.NONE,
-        on_response,
-    )
-    try:
-        bus.call_sync(
-            "org.freedesktop.portal.Desktop",
-            "/org/freedesktop/portal/desktop",
-            "org.freedesktop.portal.Screenshot",
-            "Screenshot",
-            GLib.Variant(
-                "(sa{sv})",
-                (
-                    "",
-                    {
-                        "interactive": GLib.Variant("b", False),
-                        "handle_token": GLib.Variant("s", token),
-                    },
-                ),
-            ),
-            None,
-            Gio.DBusCallFlags.NONE,
-            5000,
-            None,
-        )
-        GLib.timeout_add(int(timeout * 1000), lambda: (loop.quit(), False)[1])
-        loop.run()
-    finally:
-        bus.signal_unsubscribe(sub)
-
-    if result.get("code") != 0 or not result.get("uri"):
-        raise RuntimeError(f"portal screenshot failed: {result}")
-    return urllib.parse.unquote(result["uri"].replace("file://", "", 1))
+    return getattr(Image, "Resampling", Image).BILINEAR
 
 
-def _diff_bbox(a: Image.Image, b: Image.Image) -> tuple[float, list[int] | None]:
+def _diff_bbox(a, b) -> tuple[float, list[int] | None]:
+    from PIL import ImageChops
+
     ga = a.convert("L").resize(DIFF_SIZE)
     gb = b.convert("L").resize(DIFF_SIZE)
     delta = ImageChops.difference(ga, gb)
-    pixels = list(delta.getdata())
+    pixels = delta.tobytes()
     w, h = DIFF_SIZE
     changed = 0
     x0, y0, x1, y1 = w, h, -1, -1
@@ -133,6 +88,9 @@ def _diff_bbox(a: Image.Image, b: Image.Image) -> tuple[float, list[int] | None]
 
 
 def _read_cursor() -> dict | None:
+    native = capture.cursor_position()
+    if native is not None:
+        return native
     try:
         with open(CURSOR_FILE, encoding="utf-8") as handle:
             x, y = handle.read().split()[:2]
@@ -142,17 +100,14 @@ def _read_cursor() -> dict | None:
 
 
 def capture_once() -> dict:
-    started = time.time()
-    png = _portal_screenshot()
-    img = Image.open(png).convert("RGB")
-    try:
-        os.unlink(png)
-    except OSError:
-        pass
+    from PIL import Image
 
-    if img.width > TARGET_WIDTH:
+    started = time.time()
+    img, source = capture.grab()
+
+    if TARGET_WIDTH and img.width > TARGET_WIDTH:
         height = round(img.height * TARGET_WIDTH / img.width)
-        small = img.resize((TARGET_WIDTH, height), Image.BILINEAR)
+        small = img.resize((TARGET_WIDTH, height), _resample())
     else:
         small = img
 
@@ -176,7 +131,10 @@ def capture_once() -> dict:
     tmp = FRAME + ".tmp"
     small.save(tmp, "JPEG", quality=70, optimize=False)
     if prev_img is not None and os.path.exists(FRAME):
-        os.replace(FRAME, PREV)
+        try:
+            os.replace(FRAME, PREV)
+        except OSError:
+            pass
     os.replace(tmp, FRAME)
 
     now = time.time()
@@ -202,38 +160,76 @@ def capture_once() -> dict:
         "cursor": _read_cursor(),
         "last_change": _state.get("last_change"),
         "recent_changes": _recent[-5:],
-        "source": "xdg-desktop-portal Screenshot",
+        "source": source,
+        "platform": capture.PLATFORM,
     }
     with open(STATE + ".tmp", "w", encoding="utf-8") as handle:
         json.dump(state, handle, ensure_ascii=False)
     os.replace(STATE + ".tmp", STATE)
+    _state["ok"] = True
     return state
 
 
+def _select_backend(name: str):
+    name = (name or "auto").strip().lower()
+    if name in ("auto", ""):
+        return capture.grab
+    if name == "mss":
+        return lambda: (capture._grab_mss(), f"mss ({capture.PLATFORM})")
+    if name == "portal":
+        return lambda: (capture._grab_portal(), "xdg-desktop-portal Screenshot")
+    if name in ("screencapture", "macos-cli"):
+        return lambda: (capture._grab_macos_cli(), "screencapture (macOS)")
+    raise SystemExit(f"unknown backend: {name} (use auto|portal|mss|screencapture)")
+
+
 def main() -> int:
+    backend_name = os.environ.get("UI_STREAM_BACKEND", "auto")
+    args = sys.argv[1:]
+    for i, arg in enumerate(args):
+        if arg.startswith("--backend="):
+            backend_name = arg.split("=", 1)[1]
+        elif arg == "--backend" and i + 1 < len(args):
+            backend_name = args[i + 1]
+    capture.grab = _select_backend(backend_name) if backend_name != "auto" else capture.grab
+
+    if "--probe" in sys.argv:
+        info = capture.describe()
+        info["selected_backend"] = backend_name
+        print(json.dumps(info, indent=2))
+        return 0
     os.makedirs(OUT_DIR, exist_ok=True)
     interval = float(os.environ.get("UI_STREAM_INTERVAL", "0.2"))
     once = "--once" in sys.argv
+    exit_code = 0
     while True:
         try:
             state = capture_once()
             print(
                 f"seq={state['seq']} {state['capture_ms']}ms fps={state['fps_avg']} "
-                f"changed={state['changed_ratio']} bbox={state['changed_bbox']}",
+                f"changed={state['changed_ratio']} bbox={state['changed_bbox']} "
+                f"source={state['source']}",
                 flush=True,
             )
         except Exception as exc:  # noqa: BLE001
             print(f"[ui-stream] error: {exc}", file=sys.stderr, flush=True)
             _state["ok"] = False
+            exit_code = 1
             try:
                 with open(STATE, "w", encoding="utf-8") as handle:
                     json.dump(
-                        {"ok": False, "error": str(exc), "ts_unix": time.time()}, handle
+                        {
+                            "ok": False,
+                            "error": str(exc),
+                            "platform": capture.PLATFORM,
+                            "ts_unix": time.time(),
+                        },
+                        handle,
                     )
             except OSError:
                 pass
         if once:
-            return 0
+            return exit_code
         time.sleep(interval)
 
 

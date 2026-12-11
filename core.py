@@ -32,7 +32,7 @@ from backends import get_backend
 from models import Element, WindowInfo
 
 SERVER_NAME = "screen"
-SERVER_VERSION = "2.1.1"
+SERVER_VERSION = "2.2.0"
 
 DEFAULT_DEPTH = 12
 DEFAULT_MAX_NODES = 2000
@@ -879,7 +879,7 @@ def tool_stream_status() -> dict[str, Any]:
     if not isinstance(data, dict):
         return _error("stream.json имеет неожидаемый формат")
     payload = dict(data)
-    payload["source"] = payload.get("source") or "xdg-desktop-portal Screenshot"
+    payload["source"] = payload.get("source") or "ui-stream"
     payload.setdefault("ok", True)
     payload["stream_dir"] = str(STREAM_DIR)
     payload["frame_path"] = str(frame_path)

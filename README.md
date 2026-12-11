@@ -24,6 +24,21 @@ supports local stdio servers.
 
 ## Changelog
 
+### v2.2.0 (2026-12-11)
+
+- **Stream mode on Windows and macOS.** Capture moved into platform adapters
+  (`stream/capture.py`): Wayland keeps the XDG portal, X11/Windows/macOS use
+  `mss` over ctypes, and macOS prefers the built-in `screencapture` CLI. The
+  diff/JPEG/`stream.json` pipeline is shared, so `stream_status()` returns the
+  same fields everywhere. Added `--probe`, `UI_STREAM_MONITOR` and
+  `UI_STREAM_MAX_WIDTH`.
+- **Linux stream works on X11 without a portal.** If PyGObject or the portal is
+  unavailable, the service falls back to an `mss` grab instead of failing.
+- `requirements-stream.txt` now installs `mss>=9` (pure ctypes, no build step)
+  and documents the per-OS pieces.
+- `tests/test_stream_platforms.py`: synthetic-frame pipeline tests plus adapter
+  selection for Windows/macOS/Linux; runs with a plain `python` on all three.
+
 ### v2.1.1 (2026-12-11)
 
 - Stream mode now uses the platform temp directory (`tempfile.gettempdir()`)
@@ -75,9 +90,10 @@ Full history: [`CHANGELOG.md`](CHANGELOG.md).
 - **Role-aware tree reads.** Only interactive/text nodes pay for value, bbox,
   description and action queries; large browser trees build faster without
   changing the public JSON shape.
-- **Optional stream mode.** A separate portal-based service writes JPEG frames
-  and a `stream.json` heartbeat; `stream_status()` exposes it when an agent needs
-  to verify a change visually. Off by default, no screenshots in the server.
+- **Optional stream mode.** A separate capture service writes JPEG frames and a
+  `stream.json` heartbeat; `stream_status()` exposes it when an agent needs to
+  verify a change visually. Linux uses the Wayland portal (or `mss` on X11),
+  Windows and macOS use `mss`. Off by default, no screenshots in the server.
 
 ## System requirements and OS dependencies
 
@@ -130,13 +146,14 @@ python3 -m venv --system-site-packages .venv
 
 #### Optional: stream mode
 
-Stream mode needs `xdg-desktop-portal` plus a portal backend for the desktop,
-PyGObject from the OS and Pillow:
+Wayland needs `xdg-desktop-portal` plus a portal backend and PyGObject; X11
+only needs `mss` + Pillow:
 
 ```sh
 sudo apt install python3-gi python3-pil xdg-desktop-portal xdg-desktop-portal-gnome
 .venv/bin/pip install -r requirements-stream.txt
-python stream/stream.py --once      # test the portal
+.venv/bin/python stream/stream.py --probe   # which backend is selected
+.venv/bin/python stream/stream.py --once    # capture one frame
 ```
 
 See [`stream/README.md`](stream/README.md) for the systemd unit and the JSON
@@ -150,6 +167,9 @@ fields. Stop the service when you no longer need pixels.
   `user32.dll` / `kernel32.dll`; no pywin32 and no administrator rights needed.
 - An interactive desktop session is required; UI Automation is unavailable in a
   headless service or session 0.
+- Optional stream mode: `.venv\Scripts\pip install -r requirements-stream.txt`,
+  then `.venv\Scripts\python stream\stream.py --once`. Capture uses GDI through
+  `mss`; no admin rights and no extra services.
 - The convenience script `install-windows.bat` creates `.venv`, installs the
   requirements and prints the config snippet.
 
@@ -169,6 +189,10 @@ fields. Stop the service when you no longer need pixels.
 - Input Monitoring may be required for synthesized `CGEvent` keyboard input.
 - The convenience script `sh install-macos.sh` creates `.venv`, installs the
   requirements and prints the config snippet plus the permission reminder.
+- Optional stream mode: `.venv/bin/pip install -r requirements-stream.txt`, then
+  `.venv/bin/python stream/stream.py --once`. It prefers the built-in
+  `screencapture` tool and falls back to `mss` (CoreGraphics). Screen Recording
+  permission is required; the first capture may show a system prompt.
 
 ## Installation
 
@@ -296,15 +320,22 @@ The Accessibility tree is enough for most actions. When an agent must confirm
 that the screen actually changed, start the separate capture service:
 
 ```sh
-python stream/stream.py            # or: systemctl --user start ui-stream.service
+python stream/stream.py --probe     # selected backend, monitors, dependencies
+python stream/stream.py             # or: systemctl --user start ui-stream.service
 ```
 
-It writes `frame.jpg` + `stream.json` into `$UI_STREAM_DIR`
-(`/tmp/ui-mcp-stream` by default). `stream_status()` returns the heartbeat:
-`seq`, `fps_avg`, `changed_ratio`, `changed_bbox`, `recent_changes`, `cursor`.
+The backend is chosen per platform: the XDG portal on Wayland, `mss` on X11,
+Windows and macOS, with the macOS `screencapture` CLI preferred there. It writes
+`frame.jpg` + `stream.json` into `$UI_STREAM_DIR` (`/tmp/ui-mcp-stream` on
+Linux by default). `stream_status()` returns the heartbeat: `seq`, `fps_avg`,
+`changed_ratio`, `changed_bbox`, `recent_changes`, `cursor`, `source`,
+`platform`. On Windows the pointer is read natively; elsewhere an optional
+cursor file is used.
+
 Read the JPEG only when needed, and stop the service afterwards — it sees the
 whole screen. `stream/ui-stream.service` is a ready-to-use user unit with a
-one-hour `RuntimeMaxSec` safety net.
+one-hour `RuntimeMaxSec` safety net (Linux; on Windows/macOS run `stream.py`
+under the agent or a scheduled task).
 
 ## Project layout
 
@@ -319,7 +350,7 @@ ui-mcp/
 ├── requirements-linux.txt
 ├── requirements-macos.txt
 ├── requirements-windows.txt
-├── requirements-stream.txt     # optional: Pillow for stream mode
+├── requirements-stream.txt     # optional: Pillow + mss for stream mode
 ├── CHANGELOG.md
 ├── LICENSE
 ├── backends/
@@ -329,12 +360,14 @@ ui-mcp/
 │   ├── windows_uia.py          # UI Automation + user32
 │   └── macos_ax.py             # AXUIElement + Quartz
 ├── stream/
-│   ├── stream.py               # optional portal frame capture
-│   ├── ui-stream.service       # user unit (opt-in, not installed by default)
+│   ├── capture.py              # platform adapters (portal / mss / screencapture)
+│   ├── stream.py               # diff + JPEG + stream.json pipeline
+│   ├── ui-stream.service       # Linux user unit (opt-in, not installed by default)
 │   └── README.md
 └── tests/
     ├── test_atspi_init.py
-    └── test_compositor_focus.py
+    ├── test_compositor_focus.py
+    └── test_stream_platforms.py
 ```
 
 The default path reads Accessibility attributes and never captures pixels.

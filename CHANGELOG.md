@@ -1,5 +1,50 @@
 # Changelog
 
+## v2.2.0 — 2026-12-11
+
+Cross-platform stream mode.
+
+### Added
+
+- **Stream mode works on Linux, Windows and macOS.** Capture is split into
+  platform adapters (`stream/capture.py`), the diff/JPEG/`stream.json` pipeline
+  stays shared (`stream/stream.py`):
+  - Linux Wayland — XDG desktop portal (`org.freedesktop.portal.Screenshot`),
+    the only backend that can see native Wayland surfaces.
+  - Linux X11 — `mss` (fast, no portal).
+  - Windows — `mss` over GDI (ctypes, no admin rights, no extra services).
+  - macOS — the built-in `screencapture` CLI, with `mss`/CoreGraphics fallback.
+- `python stream/stream.py --probe` reports the selected backend, session type,
+  monitor and which capture dependencies are available.
+- `UI_STREAM_MONITOR` and `UI_STREAM_MAX_WIDTH` environment variables.
+- `tests/test_stream_platforms.py`: synthetic frame-diff pipeline, error-state
+  handling, downscaling, and adapter selection for Windows/macOS (runs on
+  Linux/Windows/macOS without a display).
+
+### Changed
+
+- Linux stream no longer hard-requires a portal on X11 sessions: it falls back
+  to `mss` automatically. On Wayland it still prefers the portal and falls back
+  to `mss` only when the portal path fails.
+- `requirements-stream.txt` now includes `mss>=9` (pure ctypes wheel) and
+  documents per-OS requirements.
+- `stream_status()` source fallback is now generic (`ui-stream`) instead of
+  portal-specific.
+- Version bumped to `2.2.0`.
+
+### Verification
+
+- Linux (real Wayland session, driftwm): portal capture `ok`, 960x600 JPEG,
+  204 ms; X11/mss fallback `ok`, 55 ms.
+- Windows (real Windows Python 3.13.1 under Wine, `mss` + Pillow wheels):
+  capture `ok`, 1920x1200 -> 960x750 JPEG, non-black frame (extrema 0..255),
+  `source=mss (Windows GDI)`. The full stream test suite passes on the same
+  Windows Python (`8 tests OK`).
+- macOS adapter: exercised by a stubbed `screencapture` command (the real macOS
+  CLI contract) and by the mss fallback path; the shared pipeline tests pass on
+  Linux and Windows Python. No macOS VM/image was available on this machine, so
+  this is not a real macOS desktop boot test.
+
 ## v2.1.1 — 2026-12-11
 
 - **Portable stream directory default.** `stream_status()` and
