@@ -6,9 +6,11 @@ mcp. На Wayland работает через Xwayland, если DISPLAY зад�
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -28,6 +30,60 @@ else:
 
 WINDOW_ROLES = {"frame", "window", "dialog", "alert", "file chooser"}
 STATE_PREFIX = "ATSPI_STATE_"
+
+# Роли, которые пользователь/агент реально нажимает. Только для них имеет смысл
+# запрашивать actions/description и сообщать bbox: у контейнеров, меню и
+# разделителей эти вызовы стоят дорого, а пользы не приносят.
+INTERACTIVE_ROLES = frozenset({
+    "button",
+    "push button",
+    "toggle button",
+    "link",
+    "entry",
+    "text",
+    "check box",
+    "radio button",
+    "combo box",
+    "menu item",
+    "check menu item",
+    "radio menu item",
+    "page tab",
+    "slider",
+    "spin button",
+    "list item",
+    "tree item",
+    "table cell",
+})
+# Роли, у которых значение (value) содержит полезный текст или состояние.
+VALUE_ROLES = frozenset({
+    "text",
+    "label",
+    "entry",
+    "paragraph",
+    "heading",
+    "table cell",
+    "static",
+    "list item",
+    "document text",
+    "link",
+    "check box",
+    "radio button",
+    "combo box",
+    "slider",
+    "spin button",
+})
+# Окно/документ + всё интерактивное. Остальным bbox не нужен.
+BBOX_ROLES = frozenset(WINDOW_ROLES | INTERACTIVE_ROLES | {
+    "document web",
+    "document frame",
+    "document text",
+    "canvas",
+    "section",
+    "panel",
+    "table",
+    "list",
+    "page tab list",
+})
 
 # libatspi инициализируется лениво при первом обращении к Registry и НЕ является
 # потокобезопасной. Параллельные первые вызовы (например, из потоков
@@ -182,6 +238,122 @@ def _active_x11() -> Optional[dict[str, Any]]:
     return {"x11_id": wid, "title": title, "pid": pid, "wm_class": wm_class}
 
 
+def _driftwm_focus() -> Optional[dict[str, Any]]:
+    """Активное окно из IPC-сокета driftwm (нативный Wayland, без X11-свойств)."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or ""
+    if not runtime:
+        return None
+    directory = os.path.join(runtime, "driftwm")
+    display = os.environ.get("WAYLAND_DISPLAY") or ""
+    path = os.path.join(directory, f"ipc-{display}.sock") if display else ""
+    if not path or not os.path.exists(path):
+        try:
+            sockets = [
+                os.path.join(directory, name)
+                for name in os.listdir(directory)
+                if name.startswith("ipc-") and name.endswith(".sock")
+            ]
+        except OSError:
+            return None
+        if len(sockets) != 1:
+            return None
+        path = sockets[0]
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(0.3)
+            sock.connect(path)
+            sock.sendall(b'"State"\n')
+            chunks: list[bytes] = []
+            while True:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                if b"\n" in chunk:
+                    break
+        payload = json.loads(b"".join(chunks).decode("utf-8", "replace").strip())
+    except Exception:
+        return None
+    state = ((payload.get("Ok") or {}).get("State") or {})
+    for window in state.get("windows") or []:
+        if window.get("is_focused"):
+            return {
+                "pid": window.get("pid"),
+                "title": window.get("title") or "",
+                "app": window.get("app_id") or "",
+                "backend": "driftwm",
+            }
+    return None
+
+
+def _hyprland_focus() -> Optional[dict[str, Any]]:
+    if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        return None
+    binary = shutil.which("hyprctl")
+    if not binary:
+        return None
+    try:
+        proc = subprocess.run(
+            [binary, "-j", "activewindow"], capture_output=True, text=True, timeout=2
+        )
+        data = json.loads(proc.stdout or "{}")
+    except Exception:
+        return None
+    if not data or data.get("address") in (None, "0x0"):
+        return None
+    return {
+        "pid": data.get("pid"),
+        "title": data.get("title") or "",
+        "app": data.get("class") or "",
+        "backend": "hyprland",
+    }
+
+
+def _sway_focus() -> Optional[dict[str, Any]]:
+    if not os.environ.get("SWAYSOCK"):
+        return None
+    binary = shutil.which("swaymsg")
+    if not binary:
+        return None
+    try:
+        proc = subprocess.run(
+            [binary, "-t", "get_tree", "-r"], capture_output=True, text=True, timeout=2
+        )
+        tree = json.loads(proc.stdout or "{}")
+    except Exception:
+        return None
+    stack = [tree]
+    while stack:
+        node = stack.pop()
+        if node.get("focused") and node.get("pid"):
+            return {
+                "pid": node.get("pid"),
+                "title": node.get("name") or "",
+                "app": node.get("app_id") or node.get("shell") or "",
+                "backend": "sway",
+            }
+        stack.extend(node.get("nodes") or [])
+        stack.extend(node.get("floating_nodes") or [])
+    return None
+
+
+def _compositor_focus() -> Optional[dict[str, Any]]:
+    """Фокус нативного Wayland-композитора.
+
+    В Wayland нет `_NET_ACTIVE_WINDOW`: без этого запроса код брал первое
+    попавшееся окно (часто панель/док) и обходил его AT-SPI-дерево на каждом
+    кадре. Поддерживаются driftwm, Hyprland и Sway/i3; на остальных
+    композиторах возвращается None, и остаётся прежний X11-путь.
+    """
+    if not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("SWAYSOCK")):
+        return None
+    for probe in (_driftwm_focus, _hyprland_focus, _sway_focus):
+        found = probe()
+        if found is not None:
+            return found
+    return None
+
+
 def _windows_from_wmctrl() -> Optional[int]:
     binary = shutil.which("wmctrl")
     if not binary:
@@ -235,6 +407,10 @@ class LinuxATSPIBackend(Backend):
             "pyatspi": _IMPORT_ERROR or "ok",
             "xprop": shutil.which("xprop") or "не найден",
             "wmctrl": shutil.which("wmctrl") or "не найден",
+            "fast_tree": not (
+                os.environ.get("UI_MCP_FULL_TREE", "").lower() in ("1", "true", "yes")
+            ),
+            "compositor": None,
         }
         apps = []
         try:
@@ -248,6 +424,8 @@ class LinuxATSPIBackend(Backend):
         ok = pyatspi is not None and bool(
             os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
         )
+        focus = _compositor_focus()
+        checks["compositor"] = focus
         return {
             "ok": ok,
             "source": self.name,
@@ -310,21 +488,33 @@ class LinuxATSPIBackend(Backend):
         return result
 
     def active_window(self) -> Optional[WindowInfo]:
-        x11 = _active_x11()
+        # На Wayland сначала спрашиваем сам композитор: у него фокус точный.
+        focus = _compositor_focus()
+        if focus is None:
+            focus = _active_x11()
         windows = self.windows()
-        if x11:
+        if focus:
+            pid = focus.get("pid")
+            title = _clean(focus.get("title") or "").casefold()
             for item in windows:
-                if (x11.get("pid") is not None and item.pid == x11["pid"]) or (
-                    x11.get("title") and _clean(item.title).casefold() == _clean(x11["title"]).casefold()
+                if (pid is not None and item.pid == pid) or (
+                    title and _clean(item.title).casefold() == title
                 ):
                     item.active = True
                     return item
+            # Фокус известен, но у приложения нет AT-SPI-окна (терминал, игра).
+            # Не подменяем его первым попавшимся деревом (док/панель).
+            return None
         titled = [item for item in windows if _clean(item.title)]
         return (
             next((item for item in titled if item.active), None)
             or next((item for item in windows if item.active), None)
             or (titled[0] if titled else None)
         )
+
+    def focus_info(self) -> Optional[dict[str, Any]]:
+        """Фокус композитора (Wayland) или None, если композитор не опрошен."""
+        return _compositor_focus()
 
     def focus_window(self, window: WindowInfo) -> str:
         wid = _windows_from_wmctrl()
@@ -343,23 +533,30 @@ class LinuxATSPIBackend(Backend):
         return "at-spi grab_focus"
 
     def element_info(self, ref: Any) -> Element:
+        full = os.environ.get("UI_MCP_FULL_TREE", "").lower() in ("1", "true", "yes")
+        role = _role(ref)
         states = _states(ref)
+        interactive = role in INTERACTIVE_ROLES
+        want_value = full or role in VALUE_ROLES
+        want_bbox = full or interactive or role in BBOX_ROLES
         description = ""
-        try:
-            description = _clean(ref.description)
-        except Exception:
-            pass
+        if full or interactive or role in VALUE_ROLES:
+            try:
+                description = _clean(ref.description)
+            except Exception:
+                pass
         actions = []
-        try:
-            actions = [ref.get_action_name(i) for i in range(ref.get_n_actions())]
-        except Exception:
-            pass
+        if full or interactive:
+            try:
+                actions = [ref.get_action_name(i) for i in range(ref.get_n_actions())]
+            except Exception:
+                pass
         return Element(
             ref=ref,
-            role=_role(ref),
+            role=role,
             name=_clean(getattr(ref, "name", "")),
-            value=_value(ref, states),
-            bbox=_bbox(ref),
+            value=_value(ref, states) if want_value else None,
+            bbox=_bbox(ref) if want_bbox else None,
             states=states,
             description=description,
             actions=[str(item) for item in actions],

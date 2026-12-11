@@ -1,0 +1,9 @@
+# Optional dependencies for stream mode (frame capture).
+# PyGObject (`gi`) must come from the OS packages, not pip:
+#   Debian/Ubuntu: sudo apt install python3-gi python3-pil
+#   Arch:          sudo pacman -S python-gobject python-pillow
+#   Fedora:        sudo dnf install python3-gobject python3-pillow
+#
+# Also required: xdg-desktop-portal and a working portal backend for the
+# desktop (xdg-desktop-portal-kde, xdg-desktop-portal-gnome, ...).
+pillow

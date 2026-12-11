@@ -5,6 +5,9 @@ AT-SPI2 (Linux), UI Automation (Windows), Accessibility API (macOS).
 Скриншоты не используются: дерево элементов читается через Accessibility API,
 действия выполняются нативными action/value/focus/клавиатурой.
 
+Необязательный stream mode (`stream/stream.py`) отдельно пишет JPEG-кадры и
+`stream.json`; MCP-сервер только читает его состояние через `stream_status()`.
+
 Зависимости: pip install mcp (+ зависимости выбранного бэкенда).
 Запуск: python run.py
 """
@@ -28,7 +31,7 @@ from backends import get_backend
 from models import Element, WindowInfo
 
 SERVER_NAME = "screen"
-SERVER_VERSION = "2.0.1"
+SERVER_VERSION = "2.1.0"
 
 DEFAULT_DEPTH = 12
 DEFAULT_MAX_NODES = 2000
@@ -72,6 +75,9 @@ KEY_ALIASES = {
 }
 
 STATE_DIR = Path(__file__).resolve().parent / ".state"
+# Optional stream mode: a separate capture service writes frames + stream.json.
+# The MCP server only reads that state; it never captures screenshots itself.
+STREAM_DIR = Path(os.environ.get("UI_STREAM_DIR", "/tmp/ui-mcp-stream"))
 
 _BACKEND = None
 _BACKEND_LOCK = threading.RLock()
@@ -79,6 +85,14 @@ _BACKEND_LOCK = threading.RLock()
 
 class _Timeout(Exception):
     pass
+
+
+class _FocusWithoutTree(Exception):
+    """Композитор сообщил фокус, но у приложения нет AT-SPI-окна."""
+
+    def __init__(self, focus: dict[str, Any]) -> None:
+        super().__init__(focus)
+        self.focus = focus
 
 
 # --------------------------------------------------------------------------- #
@@ -320,6 +334,21 @@ def _resolve_target(
     if not windows:
         raise LookupError("Accessibility API не вернул ни одного окна")
 
+    if pid is None and not app and not title:
+        # Wayland: композитор знает фокус лучше, чем эвристика по AT-SPI.
+        try:
+            focus = backend().focus_info()
+        except Exception:
+            focus = None
+        if focus and focus.get("pid"):
+            focused = [item for item in windows if item.pid == focus["pid"]]
+            if focused:
+                chosen = focused[0]
+                chosen.active = True
+                chosen.meta()["matched_by"] = "compositor"
+                return chosen, "compositor"
+            raise _FocusWithoutTree(focus)
+
     matched_by = "active"
     candidates: list[WindowInfo] = []
     if pid is not None:
@@ -415,6 +444,21 @@ def tool_active_tree(
 
     try:
         window, matched_by = _resolve_target()
+    except _FocusWithoutTree as exc:
+        focus = exc.focus or {}
+        app = _clean_text(focus.get("app") or "", MAX_NAME_LEN)
+        title = _clean_text(focus.get("title") or "", MAX_NAME_LEN)
+        label = app or title or "приложение"
+        return _error(
+            f"Сфокусированное приложение {label!r} (pid={focus.get('pid')}) "
+            "не отдаёт AT-SPI-дерево",
+            hint=(
+                "Это нормально для терминалов, игр и части Electron-приложений. "
+                "Дерево другого окна можно получить через get_window_tree(pid=...). "
+                "Для визуальной проверки включите stream mode (stream_status)."
+            ),
+            extra={"focus": focus},
+        )
     except (_Timeout, LookupError) as exc:
         available: list[dict[str, Any]] = []
         try:
@@ -811,6 +855,35 @@ def tool_diagnostics() -> dict[str, Any]:
         }
 
 
+def tool_stream_status() -> dict[str, Any]:
+    """Состояние необязательного сервиса кадров (stream mode)."""
+    state_path = STREAM_DIR / "stream.json"
+    frame_path = STREAM_DIR / "frame.jpg"
+    try:
+        with state_path.open(encoding="utf-8") as handle:
+            data = json.load(handle)
+    except FileNotFoundError:
+        return _error(
+            "ui-stream не запущен",
+            hint=(
+                "Запустите stream/stream.py (или systemd-юнит ui-stream.service) "
+                f"с UI_STREAM_DIR={STREAM_DIR}"
+            ),
+            extra={"stream_dir": str(STREAM_DIR)},
+        )
+    except Exception as exc:
+        return _error(f"Не удалось прочитать stream.json: {exc}")
+    if not isinstance(data, dict):
+        return _error("stream.json имеет неожидаемый формат")
+    payload = dict(data)
+    payload["source"] = payload.get("source") or "xdg-desktop-portal Screenshot"
+    payload.setdefault("ok", True)
+    payload["stream_dir"] = str(STREAM_DIR)
+    payload["frame_path"] = str(frame_path)
+    payload["frame_exists"] = frame_path.is_file()
+    return payload
+
+
 # --------------------------------------------------------------------------- #
 # MCP-инструменты
 # --------------------------------------------------------------------------- #
@@ -820,7 +893,8 @@ mcp = MCPServer(
     instructions=(
         "Кроссплатформенное чтение дерева элементов активного окна через Accessibility API "
         "(Linux AT-SPI2, Windows UI Automation, macOS Accessibility). Скриншоты не используются. "
-        "Вызывайте get_active_window_tree, чтобы увидеть role/name/value/bbox элементов."
+        "Вызывайте get_active_window_tree, чтобы увидеть role/name/value/bbox элементов. "
+        "Опциональный stream_status() показывает состояние отдельного сервиса кадров."
     ),
 )
 
@@ -954,6 +1028,17 @@ def diagnostics() -> dict[str, Any]:
     return tool_diagnostics()
 
 
+@mcp.tool()
+def stream_status() -> dict[str, Any]:
+    """Состояние стрима кадров: seq, fps, changed_ratio, changed_bbox, путь к frame.jpg.
+
+    Необязательный режим. Сервис `stream/stream.py` пишет JPEG-кадры и
+    `stream.json` через xdg-desktop-portal; MCP-сервер только читает состояние.
+    Если сервис не запущен, возвращает `ok:false` с подсказкой.
+    """
+    return tool_stream_status()
+
+
 # --------------------------------------------------------------------------- #
 # CLI
 # --------------------------------------------------------------------------- #
@@ -984,6 +1069,10 @@ def _main(argv: list[str]) -> int:
         return 0 if payload.get("ok") else 1
     if "--diagnostics" in argv:
         payload = tool_diagnostics()
+        _print_json(payload)
+        return 0 if payload.get("ok") else 1
+    if "--stream-status" in argv:
+        payload = tool_stream_status()
         _print_json(payload)
         return 0 if payload.get("ok") else 1
 

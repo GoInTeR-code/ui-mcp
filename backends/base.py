@@ -22,6 +22,10 @@ class Backend:
     def active_window(self) -> Optional[WindowInfo]:
         return None
 
+    def focus_info(self) -> Optional[dict[str, Any]]:
+        """Focus reported by a Wayland compositor, if one is available."""
+        return None
+
     def focus_window(self, window: WindowInfo) -> str:
         raise NotImplementedError
 

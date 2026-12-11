@@ -1,0 +1,18 @@
+[Unit]
+Description=ui-mcp stream mode: screen frames via xdg-desktop-portal
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+# Adjust the path if the repository lives elsewhere.
+ExecStart=/usr/bin/python3 %h/.config/opencode/ui-mcp/stream/stream.py
+Environment=UI_STREAM_INTERVAL=0.2
+# Restart only on crashes; RuntimeMaxSec is a safety net, not a restart trigger.
+Restart=on-abort
+RestartSec=2
+RuntimeMaxSec=3600
+NoNewPrivileges=yes
+
+# Intentionally no [Install]: stream mode is opt-in and should be started
+# explicitly (`systemctl --user start ui-stream.service`).

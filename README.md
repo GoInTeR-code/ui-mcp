@@ -2,10 +2,12 @@
 
 A small MCP server that gives terminal-based AI coding agents direct access to the
 desktop through the native **Accessibility API** of the operating system. It is a
-lightweight alternative to Agent-Desktop: no screenshot pipeline, no OCR, no vision
-model — just a structured, flat UI element tree plus a handful of actions.
+lightweight alternative to Agent-Desktop: no screenshot pipeline by default, no
+OCR, no vision model — just a structured, flat UI element tree plus a handful of
+actions.
 
-The same nine tools and the same JSON response shape are exposed on Linux
+The same ten tools (one of them optional, for visual verification) and the same
+JSON response shape are exposed on Linux
 (AT-SPI2), Windows (UI Automation) and macOS (AXUIElement). Roles and states are
 normalized to AT-SPI-like lowercase names (`push button`, `text`, `check box`,
 `enabled`, `focused`, `checked`, `showing`), so an agent can use one workflow on
@@ -22,19 +24,26 @@ supports local stdio servers.
 
 ## Changelog
 
-### v2.0.1 (2026-11-22)
+### v2.1.0 (2026-12-11)
 
-- **Fixed a Linux server crash on the first UI tool call.** `libatspi` initializes
-  lazily and is not thread-safe: parallel `_with_timeout()` workers could call
-  `atspi_init()` at the same time, and one of them aborted the whole process with
-  `dbind-ERROR: AT-SPI: Couldn't connect to accessibility bus` (exit 133).
-  AT-SPI is now initialized exactly once under a lock and warmed up on the main
-  thread before the stdio loop starts. Added
-  `tests/test_atspi_init.py` as a regression test.
-- **Hardened `run-linux.sh` bus discovery.** The launcher now always re-resolves
-  the live AT-SPI address from D-Bus instead of trusting an inherited (possibly
-  stale) one, validates the socket, and falls back to the newest live `bus_*`
-  socket after a desktop-session restart.
+- **Focus-aware active window on Wayland.** When `_NET_ACTIVE_WINDOW` is not
+  available, the backend now asks the compositor directly — driftwm IPC,
+  Hyprland (`hyprctl`) or Sway/i3 (`swaymsg`). Before this, the first AT-SPI
+  frame (often a dock/panel) could be treated as active, and every polling cycle
+  walked its tree. In the reference setup this cost ~30 % of one CPU core in
+  `nwg-dock`.
+- **Faster AT-SPI trees.** Attributes are requested per role: `value` only for
+  text/editable/check controls, `bbox` only for window/document/interactive
+  roles, `description`/`actions` only where they are meaningful. Element ids and
+  the response shape are unchanged. `UI_MCP_FULL_TREE=1` restores the old
+  behavior.
+- **Optional stream mode.** `stream/stream.py` captures frames through the XDG
+  desktop portal and writes `frame.jpg` + `stream.json`; the new
+  `stream_status()` tool reports `seq`, `fps_avg`, `changed_ratio`,
+  `changed_bbox` and the frame path. The default Accessibility-only path still
+  never captures pixels.
+
+Full history: [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Key features
 
@@ -53,6 +62,15 @@ supports local stdio servers.
   no separate window, daemon or polling loop is required.
 - **Cross-platform and agent-agnostic.** One protocol on Linux, Windows and
   macOS; no vendor-specific client code. Any standard MCP client can connect.
+- **Focus-aware on Wayland.** If the compositor does not publish an X11 active
+  window (driftwm, Hyprland, Sway/i3), the backend asks the compositor for the
+  focused PID instead of guessing from the accessibility tree.
+- **Role-aware tree reads.** Only interactive/text nodes pay for value, bbox,
+  description and action queries; large browser trees build faster without
+  changing the public JSON shape.
+- **Optional stream mode.** A separate portal-based service writes JPEG frames
+  and a `stream.json` heartbeat; `stream_status()` exposes it when an agent needs
+  to verify a change visually. Off by default, no screenshots in the server.
 
 ## System requirements and OS dependencies
 
@@ -85,8 +103,12 @@ What these provide:
 | `gsettings` (`libglib2.0-bin`) | optional toolkit-accessibility check in `diagnostics()` |
 | `dbus-send` (`dbus`) | used by `run-linux.sh` to discover the live AT-SPI bus address |
 
-A graphical session is required: `DISPLAY` (X11) or `WAYLAND_DISPLAY`. On Wayland,
-the backend relies on Xwayland for the active-window query. Clipboard helpers such
+A graphical session is required: `DISPLAY` (X11) or `WAYLAND_DISPLAY`. On
+Wayland the active window is resolved without `_NET_ACTIVE_WINDOW`, using the
+compositor's own query when available: driftwm IPC socket
+(`$XDG_RUNTIME_DIR/driftwm/ipc-*.sock`), Hyprland (`hyprctl -j activewindow`) or
+Sway/i3 (`swaymsg -t get_tree`); if none of them answers, the Xwayland/X11 path
+is used. Clipboard helpers such as
 as `xclip`, `xsel` (X11) or `wl-clipboard` (Wayland) may be needed by the MCP client
 or agent for clipboard workflows; the Linux backend itself prefers AT-SPI text
 insertion. The included `run-linux.sh` launcher resolves `AT_SPI_BUS_ADDRESS`
@@ -98,6 +120,20 @@ Create the venv with system site packages so `pyatspi` and `gi` remain visible:
 python3 -m venv --system-site-packages .venv
 .venv/bin/pip install -r requirements-linux.txt
 ```
+
+#### Optional: stream mode
+
+Stream mode needs `xdg-desktop-portal` plus a portal backend for the desktop,
+PyGObject from the OS and Pillow:
+
+```sh
+sudo apt install python3-gi python3-pil xdg-desktop-portal xdg-desktop-portal-gnome
+.venv/bin/pip install -r requirements-stream.txt
+python stream/stream.py --once      # test the portal
+```
+
+See [`stream/README.md`](stream/README.md) for the systemd unit and the JSON
+fields. Stop the service when you no longer need pixels.
 
 ### Windows
 
@@ -236,6 +272,7 @@ All tools return a JSON object. Read-only tools and every action tool include
 | `act_on_element()` | `element_id` (required), `action="click"`, `text`, `wait_ms=600` | Perform one action on an element from the **latest** snapshot, then return a fresh tree in the same response and delete the old snapshot. Actions: `click`, `press`, `toggle`, `double_click`, `right_click`, `focus`, `set_text`, `select`. `text` supplies the value for `set_text` or the item name for `select`. |
 | `press_key()` | `key` (required), `wait_ms=600` | Send one key (`Return`, `Tab`, `Escape`, `F5`, `Up`, ...; aliases such as `enter`, `esc`, `pageup` are accepted), then return a fresh tree. |
 | `type_text()` | `text` (required), `wait_ms=600` | Paste/insert text into the focused element, then return a fresh tree. For form fields prefer `act_on_element(action="set_text")`. |
+| `stream_status()` | none | Optional stream mode: read `stream.json` written by `stream/stream.py` — `seq`, `fps_avg`, `changed_ratio`, `changed_bbox`, `last_change`, `cursor`, `frame_path`. Returns `ok:false` with a hint when the service is not running. |
 
 ### Recommended agent loop
 
@@ -245,6 +282,22 @@ All tools return a JSON object. Read-only tools and every action tool include
 
 `find_elements()` is a shortcut for step 1 when you already know a label or
 role. `diagnostics()` is the first call on an unfamiliar machine.
+
+## Stream mode (optional)
+
+The Accessibility tree is enough for most actions. When an agent must confirm
+that the screen actually changed, start the separate capture service:
+
+```sh
+python stream/stream.py            # or: systemctl --user start ui-stream.service
+```
+
+It writes `frame.jpg` + `stream.json` into `$UI_STREAM_DIR`
+(`/tmp/ui-mcp-stream` by default). `stream_status()` returns the heartbeat:
+`seq`, `fps_avg`, `changed_ratio`, `changed_bbox`, `recent_changes`, `cursor`.
+Read the JPEG only when needed, and stop the service afterwards — it sees the
+whole screen. `stream/ui-stream.service` is a ready-to-use user unit with a
+one-hour `RuntimeMaxSec` safety net.
 
 ## Project layout
 
@@ -259,16 +312,26 @@ ui-mcp/
 ├── requirements-linux.txt
 ├── requirements-macos.txt
 ├── requirements-windows.txt
+├── requirements-stream.txt     # optional: Pillow for stream mode
+├── CHANGELOG.md
 ├── LICENSE
-└── backends/
-    ├── base.py                 # backend contract
-    ├── __init__.py             # platform -> backend selection
-    ├── linux_atspi.py          # AT-SPI2 + X11
-    ├── windows_uia.py          # UI Automation + user32
-    └── macos_ax.py             # AXUIElement + Quartz
+├── backends/
+│   ├── base.py                 # backend contract
+│   ├── __init__.py             # platform -> backend selection
+│   ├── linux_atspi.py          # AT-SPI2 + X11 + Wayland compositor focus
+│   ├── windows_uia.py          # UI Automation + user32
+│   └── macos_ax.py             # AXUIElement + Quartz
+├── stream/
+│   ├── stream.py               # optional portal frame capture
+│   ├── ui-stream.service       # user unit (opt-in, not installed by default)
+│   └── README.md
+└── tests/
+    ├── test_atspi_init.py
+    └── test_compositor_focus.py
 ```
 
-No screenshots and no OCR are used anywhere in the codebase.
+The default path reads Accessibility attributes and never captures pixels.
+Screenshots exist only in the optional `stream/` service.
 
 ## License
 
